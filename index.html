@@ -1,0 +1,915 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#04081a">
+<title>像素圣诞树 · 潘梓钧54188</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    overflow: hidden;
+    background: #02050e;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    font-family: "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-tap-highlight-color: transparent;
+    touch-action: manipulation;
+    cursor: pointer;
+  }
+  /* 页面背景：深夜蓝径向光 + 极淡的像素扫描线 */
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    background:
+      radial-gradient(ellipse 70% 60% at 50% 44%, #0e2348 0%, #081530 38%, #030814 72%, #01030a 100%);
+    z-index: -2;
+  }
+  body::after {
+    content: "";
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    background:
+      repeating-linear-gradient(to bottom, rgba(1, 4, 12, 0) 0, rgba(1, 4, 12, 0) 2px, rgba(1, 4, 12, 0.16) 2px, rgba(1, 4, 12, 0.16) 3px);
+    opacity: 0.55;
+    z-index: -1;
+  }
+  .screen {
+    position: relative;
+    line-height: 0;
+    background: #04081a;
+    box-shadow:
+      0 0 0 2px #07142c,
+      0 0 0 4px #1a3c70,
+      0 0 0 6px #07142c,
+      0 0 56px rgba(46, 126, 255, 0.30),
+      0 24px 80px rgba(0, 0, 0, 0.65);
+  }
+  .screen::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    background: repeating-linear-gradient(to bottom, rgba(2, 6, 20, 0) 0, rgba(2, 6, 20, 0) 2px, rgba(2, 6, 20, 0.10) 2px, rgba(2, 6, 20, 0.10) 3px);
+    box-shadow: inset 0 0 46px rgba(2, 6, 22, 0.55);
+  }
+  canvas {
+    display: block;
+    image-rendering: pixelated;
+    width: 560px;
+    height: 700px;
+  }
+  .tip {
+    position: fixed;
+    left: 50%;
+    bottom: 10px;
+    transform: translateX(-50%);
+    color: #5d7fb3;
+    font-size: 12px;
+    letter-spacing: 0.22em;
+    white-space: nowrap;
+    pointer-events: none;
+    text-shadow: 0 1px 0 #02050e;
+    opacity: 0.85;
+  }
+  @media (max-height: 760px) { .tip { display: none; } }
+  body.tip-off .tip { display: none; }
+  noscript { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; color: #9fc0ee; font-size: 15px; }
+</style>
+</head>
+<body>
+  <div class="screen">
+    <canvas id="scene" width="1120" height="1400" role="img"
+      aria-label="像素风圣诞树：由彩色像素文字“潘梓钧54188”环绕树中心轴无规则旋转组成，树顶是一枚蓝色像素雪花"></canvas>
+  </div>
+  <div class="tip" id="tip">点击画面 暂停 / 继续</div>
+  <noscript>请启用 JavaScript 来查看这棵像素圣诞树</noscript>
+
+<script>
+(() => {
+  'use strict';
+
+  /* ============================================================
+   *  基础常量
+   * ============================================================ */
+  const W = 560, H = 700, PX = 2;           // 逻辑画布尺寸；内部按 2 倍分辨率绘制
+  const CX = W / 2;
+  const TAU = Math.PI * 2;
+  const params = new URLSearchParams(location.search);
+  const FIXED_T = params.has('t') ? Math.max(0, parseFloat(params.get('t')) || 0) : null;
+  const SEED = (parseInt(params.get('seed') || '20261225', 10) || 20261225) >>> 0;
+
+  const canvas = document.getElementById('scene');
+  const ctx = canvas.getContext('2d');
+  ctx.imageSmoothingEnabled = false;
+
+  /* ============================================================
+   *  小工具
+   * ============================================================ */
+  const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+  const lerp = (a, b, t) => a + (b - a) * t;
+
+  function mulberry32(a) {
+    return function () {
+      a |= 0; a = (a + 0x6D2B79F5) | 0;
+      let t = Math.imul(a ^ (a >>> 15), 1 | a);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+  function hexToRgb(hex) {
+    const h = hex.replace('#', '');
+    return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+  }
+  function mixRgb(a, b, t) {
+    return [Math.round(lerp(a[0], b[0], t)), Math.round(lerp(a[1], b[1], t)), Math.round(lerp(a[2], b[2], t))];
+  }
+  const rgb = c => `rgb(${c[0]},${c[1]},${c[2]})`;
+  function hash01(n) {
+    const s = Math.sin(n * 127.1 + 311.7) * 43758.5453;
+    return s - Math.floor(s);
+  }
+
+  /* ============================================================
+   *  像素文字贴图
+   *  把“潘梓钧54188”按字号渲染 -> 取 alpha 阈值 -> 变成 1-bit 像素字模
+   *  再按 9 种节日色 × 7 档景深明暗预先上色，保证旋转时字体边缘始终是硬像素
+   * ============================================================ */
+  const TEXT = '潘梓钧54188';
+  const FONT_STACK = '"Microsoft YaHei","微软雅黑","PingFang SC","Hiragino Sans GB","SimHei","Heiti SC","Noto Sans CJK SC","Source Han Sans SC","WenQuanYi Micro Hei",sans-serif';
+  const PALETTE = ['#ff4d6d', '#ffd23f', '#5ee88a', '#ff9a3d', '#4cd6ff', '#ff7bd5', '#b07cff', '#fff1c2', '#2ee6c5'];
+  const COLOR_BAG = [0, 0, 1, 1, 2, 2, 3, 4, 5, 6, 7, 8]; // 红/金/绿多一些，更有圣诞味
+  const SIZE_MIN = 9, SIZE_MAX = 21, BASE_SIZE = 14.0;
+  const SHADE_MIN = 0.60, SHADE_N = 7;
+  const SPRITE_BG = [4, 9, 24];
+
+  function makeMask(size) {
+    const font = `700 ${size}px ${FONT_STACK}`;
+    const mc = document.createElement('canvas').getContext('2d');
+    mc.font = font;
+    const tw = Math.ceil(mc.measureText(TEXT).width);
+    const cw = tw + 10, ch = Math.ceil(size * 1.6) + 10;
+    const cv = document.createElement('canvas');
+    cv.width = cw; cv.height = ch;
+    const g = cv.getContext('2d');
+    g.font = font;
+    g.textBaseline = 'top';
+    g.fillStyle = '#fff';
+    g.fillText(TEXT, 4, 4 + Math.round(size * 0.1));
+
+    const d = g.getImageData(0, 0, cw, ch).data;
+    const on = new Uint8Array(cw * ch);
+    let minX = cw, minY = ch, maxX = -1, maxY = -1;
+    for (let y = 0; y < ch; y++) {
+      for (let x = 0; x < cw; x++) {
+        if (d[(y * cw + x) * 4 + 3] > 100) {
+          on[y * cw + x] = 1;
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (maxX < 0) { minX = 0; minY = 0; maxX = cw - 1; maxY = ch - 1; }
+    const w = maxX - minX + 1, h = maxY - minY + 1;
+    const mask = new Uint8Array(w * h);
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        mask[y * w + x] = on[(y + minY) * cw + (x + minX)];
+      }
+    }
+    return { w, h, mask };
+  }
+
+  function tintedCanvas(mask, w, h, col) {
+    const cv = document.createElement('canvas');
+    cv.width = w; cv.height = h;
+    const g = cv.getContext('2d');
+    const img = g.createImageData(w, h);
+    const dd = img.data;
+    for (let i = 0; i < w * h; i++) {
+      if (mask[i]) {
+        const k = i * 4;
+        dd[k] = col[0]; dd[k + 1] = col[1]; dd[k + 2] = col[2]; dd[k + 3] = 255;
+      }
+    }
+    g.putImageData(img, 0, 0);
+    return cv;
+  }
+
+  const sprites = {};
+  (function buildSprites() {
+    const palRgb = PALETTE.map(hexToRgb);
+    for (let size = SIZE_MIN; size <= SIZE_MAX; size++) {
+      const { w, h, mask } = makeMask(size);
+      const tinted = [];
+      for (let ci = 0; ci < palRgb.length; ci++) {
+        const row = [];
+        for (let si = 0; si < SHADE_N; si++) {
+          const f = SHADE_MIN + (1 - SHADE_MIN) * (si / (SHADE_N - 1));
+          row.push(tintedCanvas(mask, w, h, mixRgb(palRgb[ci], SPRITE_BG, 1 - f)));
+        }
+        tinted.push(row);
+      }
+      sprites[size] = { w, h, tinted, shadow: tintedCanvas(mask, w, h, [3, 8, 20]) };
+    }
+  })();
+
+  /* ============================================================
+   *  圣诞树上的文字粒子
+   *  - 17 圈文字从树尖排到树底，每圈半径随高度线性变大，整体构成一个圆锥
+   *  - 每段文字固定在自己的高度 / 半径上，只改变绕中心竖轴 (x = 280) 的角度
+   *  - 角度 = 初始角 + 基础转速*t + 两个不同频率的正弦摆动
+   *    每圈有自己的基础转速与方向；圈内每个字的转速抖动、摆动幅度 / 频率 / 相位又各不相同
+   *    -> 每个字都无规则地绕轴旋转：时快时慢、来回折返，各圈还朝不同方向转
+   *  - 再按 z 深度做透视缩放、明暗分档、远近排序
+   * ============================================================ */
+  const TREE_TOP = 96, TREE_BOTTOM = 566;
+  const CAM_Y = 338;
+  const FOCAL = 660, VPERSP = 0.42;
+  const R_TREE_BASE = 172, R_TREE_TIP = 8, N_RINGS = 17;
+  const RING_SPACING = 120;
+
+  const labels = [];
+  (function buildLabels() {
+    const rng = mulberry32(SEED ^ 0x1f3d5b);
+    let bag = [];
+    const nextColor = () => {
+      if (!bag.length) {
+        bag = COLOR_BAG.slice();
+        for (let i = bag.length - 1; i > 0; i--) {
+          const j = Math.floor(rng() * (i + 1));
+          const tmp = bag[i]; bag[i] = bag[j]; bag[j] = tmp;
+        }
+      }
+      return bag.pop();
+    };
+    for (let ringIdx = 0; ringIdx < N_RINGS; ringIdx++) {
+      const t = 0.035 + (1 - 0.035) * (ringIdx / (N_RINGS - 1));
+      const baseR = R_TREE_TIP + (R_TREE_BASE - R_TREE_TIP) * t;
+      const y = TREE_TOP + (TREE_BOTTOM - TREE_TOP) * t;
+      const baseSize = BASE_SIZE * (0.86 + 0.14 * Math.sqrt(t));
+      const k = Math.max(1, Math.round(TAU * baseR / RING_SPACING));
+      const off = (ringIdx * 0.61803398875 * TAU) % TAU;
+      // 每一圈有一个自己的基础转速/方向，圈内每个字再叠加不同的周期摆动
+      const ringDir = rng() < 0.68 ? 1 : -1;
+      const ringOmega = ringDir * (0.09 + 0.25 * rng());
+      for (let j = 0; j < k; j++) {
+        const theta0 = off + (j / k) * TAU + (rng() - 0.5) * (TAU / k) * 0.4;
+        labels.push({
+          y,
+          r: baseR * (0.95 + 0.05 * rng()),
+          baseSize,
+          theta0,
+          omega: ringOmega + (rng() - 0.5) * 0.09,
+          a1: 0.14 + 0.32 * rng(), f1: 0.35 + 0.55 * rng(), p1: rng() * TAU,
+          a2: 0.06 + 0.10 * rng(), f2: 0.9 + 0.8 * rng(), p2: rng() * TAU,
+          rf: 0.5 + 0.8 * rng(), rp: rng() * TAU,
+          bobA: 0.6 + 0.9 * rng(), bobF: 0.7 + 0.6 * rng(), bobP: rng() * TAU,
+          ci: nextColor(),
+        });
+      }
+    }
+  })();
+
+  /* ============================================================
+   *  静态像素背景（预渲染一次）
+   *  夜空色带 / 远山 / 近山 / 小松树 / 雪地 / 树影 / 树干 / 雪堆 / 礼物 / 像素标题
+   * ============================================================ */
+  const bgCanvas = document.createElement('canvas');
+  bgCanvas.width = W * PX; bgCanvas.height = H * PX;
+  const bg = bgCanvas.getContext('2d');
+  bg.imageSmoothingEnabled = false;
+  bg.scale(PX, PX);
+
+  function R(x, y, w, h, col) {
+    bg.fillStyle = col;
+    bg.fillRect(Math.round(x), Math.round(y), Math.round(w), Math.round(h));
+  }
+
+  const groundTop = x => {
+    const base = 617 - 4.5 * Math.sin(x * 0.019 + 0.4) - 2.5 * Math.sin(x * 0.051 + 1.9);
+    const bumps = -5 * Math.exp(-Math.pow((x - 70) / 44, 2))
+                  - 4 * Math.exp(-Math.pow((x - 494) / 40, 2))
+                  - 3 * Math.exp(-Math.pow((x - 280) / 120, 2));
+    return Math.round((base + bumps) / 2) * 2;
+  };
+
+  function pixelEllipse(cx, cy, rx, ry, col, step = 2) {
+    for (let dy = -ry; dy <= ry; dy += step) {
+      const u = dy / ry;
+      const half = Math.floor((rx * Math.sqrt(Math.max(0, 1 - u * u))) / step) * step;
+      if (half > 0) R(cx - half, cy + dy, half * 2, step, col);
+    }
+  }
+
+  function buildBackground() {
+    /* ---------- 1. 夜空：离散色带 + 抖动过渡 ---------- */
+    const SKY = [[0, [4, 8, 23]], [120, [7, 17, 42]], [260, [10, 25, 57]], [420, [13, 33, 73]], [640, [17, 44, 92]]];
+    function skyAt(y) {
+      for (let i = 0; i < SKY.length - 1; i++) {
+        if (y <= SKY[i + 1][0]) {
+          const u = clamp((y - SKY[i][0]) / (SKY[i + 1][0] - SKY[i][0]), 0, 1);
+          return rgb(mixRgb(SKY[i][1], SKY[i + 1][1], u));
+        }
+      }
+      return rgb(SKY[SKY.length - 1][1]);
+    }
+    const BAND = 14;
+    for (let y = 0; y < H; y += BAND) {
+      R(0, y, W, BAND, skyAt(y + BAND / 2));
+      const next = skyAt(y + BAND + BAND / 2);
+      for (let x = 0; x < W; x += 4) {
+        R(x, y + BAND - 2, 2, 2, next);
+        R(x + 2, y + BAND - 4, 2, 2, next);
+      }
+    }
+
+    /* ---------- 2. 远山 ---------- */
+    const farY = x => 594 - 12 * Math.sin(x * 0.0125 + 0.6) - 5 * Math.sin(x * 0.031 + 1.4);
+    for (let x = 0; x < W; x += 2) {
+      const y = Math.round(farY(x) / 2) * 2;
+      R(x, y, 2, 660 - y, '#0c1f45');
+      R(x, y, 2, 2, '#3b5b93');
+      if ((x / 2) % 3 === 0) R(x, y + 2, 2, 2, '#243f73');
+    }
+
+    /* ---------- 3. 近山 ---------- */
+    const nearY = x => 606 - 7 * Math.sin(x * 0.017 + 2.2) - 3 * Math.sin(x * 0.043 + 0.3);
+    for (let x = 0; x < W; x += 2) {
+      const y = Math.round(nearY(x) / 2) * 2;
+      R(x, y, 2, 660 - y, '#112a56');
+      R(x, y, 2, 2, '#6a8dc6');
+      if ((x / 2) % 4 === 1) R(x, y + 2, 2, 2, '#3c5b96');
+    }
+
+    /* ---------- 4. 远处的小松树 ---------- */
+    function drawPine(cx, baseY, h) {
+      const tiers = 3;
+      const maxHalf = Math.max(3, Math.round(h * 0.30));
+      const tierH = h / tiers;
+      const starts = [0, 0.36, 0.66];
+      const ends = [0.46, 0.78, 1.0];
+      R(cx - 1, baseY - 3, 2, 4, '#2b2433');
+      for (let y = 0; y < h; y++) {
+        const tier = Math.min(tiers - 1, Math.floor(y / tierH));
+        const local = (y - tier * tierH + 1) / tierH;
+        const hw = Math.max(tier === 0 ? 1 : 2, Math.round(maxHalf * lerp(starts[tier], ends[tier], local)));
+        const yy = baseY - h + y;
+        R(cx - hw, yy, hw * 2, 1, '#0a2334');
+        if (hw >= 3) R(cx + 1, yy, hw - 1, 1, '#071b29');
+        const localRow = Math.floor(y - tier * tierH);
+        if (localRow === 0) {
+          R(cx - hw, yy, hw, 1, '#8fb2e2');
+          R(cx, yy, hw, 1, '#5c80b8');
+        } else if (localRow === 1) {
+          R(cx - hw, yy, 2, 1, '#8fb2e2');
+          R(cx + hw - 2, yy, 2, 1, '#5c80b8');
+        }
+      }
+    }
+    [[26, 32], [52, 22], [82, 42], [110, 20], [444, 24], [470, 38], [496, 24], [522, 44], [546, 22]]
+      .forEach(([x, h]) => drawPine(x, 620, h));
+
+    /* ---------- 5. 雪地 ---------- */
+    const SNOW_BANDS = [
+      [0, 2, '#f4f9ff'], [2, 7, '#dfeefb'], [7, 16, '#c9ddf7'],
+      [16, 30, '#b3cdee'], [30, 62, '#9fbde3'], [62, 130, '#93b1db'],
+    ];
+    for (let x = 0; x < W; x += 2) {
+      const y0 = groundTop(x);
+      for (let b = 0; b < SNOW_BANDS.length; b++) {
+        const [o0, o1, col] = SNOW_BANDS[b];
+        R(x, y0 + o0, 2, o1 - o0, col);
+        if (b + 1 < SNOW_BANDS.length) {
+          const nb = SNOW_BANDS[b + 1][2];
+          R(x, y0 + o1 - 2, 2, 2, ((x / 2 + b) % 2 === 0) ? nb : col);
+          R(x, y0 + o1 - 4, 2, 2, ((x / 2 + b) % 3 === 0) ? nb : col);
+        }
+      }
+      R(x, y0 + 130, 2, H - (y0 + 130), SNOW_BANDS[SNOW_BANDS.length - 1][2]);
+    }
+    // 雪地纹理：浅色高光与蓝色暗纹
+    const rngBg = mulberry32(SEED ^ 0x77aa);
+    for (let i = 0; i < 90; i++) {
+      const x = Math.floor(rngBg() * (W - 14) / 2) * 2;
+      const yy = 626 + Math.floor(rngBg() * 66 / 2) * 2;
+      const y0 = groundTop(x);
+      const dark = rngBg() < 0.55;
+      const w = [4, 6, 8, 10][Math.floor(rngBg() * 4)];
+      if (yy < y0 + 8) continue;
+      if (yy > 660) { if (dark) R(x, yy, w, 2, '#a7c3e8'); continue; }
+      R(x, yy, w, 2, dark ? '#a9c5ea' : '#e9f3ff');
+    }
+
+    /* ---------- 6. 树下阴影 ---------- */
+    pixelEllipse(CX, 632, 156, 16, '#8baad8');
+    pixelEllipse(CX, 632, 134, 12, '#7e9ecd');
+
+    /* ---------- 7. 树干 ---------- */
+    const TY = 550, TB = 626, TXL = CX - 24, TW = 48;
+    const stripeCols = ['#7d4d2b', '#5f371d', '#744526', '#855230', '#643b20', '#7a4a29', '#4f2c17', '#6f4224', '#57311a'];
+    const stripeW = [5, 4, 6, 5, 4, 5, 6, 5, 8];
+    let sxp = TXL;
+    for (let i = 0; i < stripeW.length; i++) {
+      R(sxp, TY, stripeW[i], TB - TY, stripeCols[i]);
+      sxp += stripeW[i];
+    }
+    R(TXL, TY, 3, TB - TY, '#9a6238');
+    R(TXL + TW - 4, TY, 4, TB - TY, '#422312');
+    [[9, 566, 2, 16], [17, 584, 3, 10], [12, 603, 2, 12], [27, 572, 2, 20],
+     [24, 600, 3, 12], [35, 562, 2, 14], [32, 588, 2, 16], [40, 604, 2, 10]]
+      .forEach(([dx, yy, w, h]) => R(TXL + dx, yy, w, h, '#452513'));
+    [[6, 560, 2, 22], [7, 594, 2, 16], [21, 560, 2, 8], [38, 580, 2, 10]]
+      .forEach(([dx, yy, w, h]) => R(TXL + dx, yy, w, h, '#a86e40'));
+
+    /* ---------- 8. 树根前的雪堆（与雪地自然融合，盖住树干底部） ---------- */
+    for (let x = 192; x <= 368; x += 2) {
+      const d = (x - CX) / 70;
+      const bump = 17 * Math.exp(-d * d) + 1.5 * Math.sin(x * 0.27 + 0.8);
+      const g = groundTop(x);
+      const top = Math.round((g - bump) / 2) * 2;
+      if (g - top < 2) continue;
+      R(x, top, 2, g - top, '#cfe2f8');
+      R(x, top, 2, 2, '#f4f9ff');
+      R(x, top + 2, 2, 2, '#e4f0fc');
+      if (((x - 192) / 2) % 3 === 0) R(x, top + 4, 2, 2, '#d9e9fa');
+      // 雪堆表面零星的暗纹与高光
+      if (((x - 192) / 2) % 7 === 2) R(x, top + 8, 2, 2, '#b9d3ef');
+      if (((x - 192) / 2) % 9 === 4) R(x, top + 6, 2, 2, '#f7fbff');
+    }
+
+    /* ---------- 9. 雪地上的像素礼物盒 ---------- */
+    function drawGift(x, y, w, h, c) {
+      const lh = Math.max(6, Math.round(h * 0.26 / 2) * 2);
+      // 盒身
+      R(x + 2, y + lh, w - 4, h - lh, c.body);
+      R(x + 2, y + lh, 3, h - lh, c.light);
+      R(x + w - 6, y + lh, 4, h - lh, c.dark);
+      R(x + 2, y + h - 2, w - 4, 2, c.darkest);
+      // 盒盖
+      R(x, y, w, lh, c.lid);
+      R(x, y, w, 2, c.lidLight);
+      R(x, y + lh - 2, w, 2, c.lidDark);
+      // 竖丝带
+      const rw = 6;
+      const rx0 = x + Math.floor((w - rw) / 2);
+      R(rx0, y, rw, lh, c.ribbon);
+      R(rx0, y, 2, lh, c.ribbonLight);
+      R(rx0, y + lh - 2, rw, 2, c.ribbonDark);
+      R(rx0, y + lh, rw, h - lh, c.ribbon);
+      R(rx0, y + lh, 2, h - lh, c.ribbonLight);
+      R(rx0 + rw - 2, y + lh, 2, h - lh, c.ribbonDark);
+      // 蝴蝶结
+      const bc = rx0 + rw / 2;
+      R(bc - 11, y - 5, 9, 6, c.ribbon);
+      R(bc + 2, y - 5, 9, 6, c.ribbon);
+      R(bc - 9, y - 3, 5, 2, c.ribbonDark);
+      R(bc + 4, y - 3, 5, 2, c.ribbonDark);
+      R(bc - 10, y - 5, 3, 2, c.ribbonLight);
+      R(bc + 3, y - 5, 3, 2, c.ribbonLight);
+      R(bc - 2, y - 4, 4, 5, c.ribbonLight);
+      R(bc - 2, y - 4, 2, 5, c.ribbon);
+      R(bc - 7, y - 1, 3, 3, c.ribbonDark);
+      R(bc + 4, y - 1, 3, 3, c.ribbonDark);
+    }
+    const GIFTS = [
+      { x: 132, y: 606, w: 36, h: 30, c: { body: '#e03a54', light: '#ff5c75', dark: '#b32640', darkest: '#8f1b33', lid: '#f24a64', lidLight: '#ff7288', lidDark: '#b32640', ribbon: '#ffd23f', ribbonLight: '#fff0a6', ribbonDark: '#d99a1c' } },
+      { x: 104, y: 618, w: 24, h: 22, c: { body: '#2fa866', light: '#55cf85', dark: '#1e8250', darkest: '#166640', lid: '#39b872', lidLight: '#66dc95', lidDark: '#1e8250', ribbon: '#fff1c2', ribbonLight: '#ffffff', ribbonDark: '#d9c58f' } },
+      { x: 388, y: 610, w: 30, h: 28, c: { body: '#2c6fe0', light: '#5596ff', dark: '#1f55b5', darkest: '#173f8c', lid: '#3a7ef0', lidLight: '#6aa6ff', lidDark: '#1f55b5', ribbon: '#ff7bd5', ribbonLight: '#ffb0e6', ribbonDark: '#c951a5' } },
+      { x: 422, y: 620, w: 22, h: 20, c: { body: '#f0a42a', light: '#ffc65a', dark: '#c47d17', darkest: '#9a5f0f', lid: '#f7b43a', lidLight: '#ffd477', lidDark: '#c47d17', ribbon: '#ff4d6d', ribbonLight: '#ff8fa3', ribbonDark: '#c4304c' } },
+    ];
+    for (const gf of GIFTS) pixelEllipse(gf.x + gf.w / 2, gf.y + gf.h + 2, gf.w / 2 + 9, 4, '#8dabda');
+    for (const gf of GIFTS) drawGift(gf.x, gf.y, gf.w, gf.h, gf.c);
+
+    /* ---------- 10. 雪地上的像素标题 ---------- */
+    const FONT = {
+      M: ['10001', '11011', '10101', '10101', '10001', '10001', '10001'],
+      E: ['11111', '10000', '10000', '11110', '10000', '10000', '11111'],
+      R: ['11110', '10001', '10001', '11110', '10100', '10010', '10001'],
+      Y: ['10001', '10001', '01010', '00100', '00100', '00100', '00100'],
+      C: ['01110', '10001', '10000', '10000', '10000', '10001', '01110'],
+      H: ['10001', '10001', '10001', '11111', '10001', '10001', '10001'],
+      I: ['11111', '00100', '00100', '00100', '00100', '00100', '11111'],
+      S: ['01111', '10000', '10000', '01110', '00001', '00001', '11110'],
+      T: ['11111', '00100', '00100', '00100', '00100', '00100', '00100'],
+      A: ['01110', '10001', '10001', '11111', '10001', '10001', '10001'],
+      N: ['10001', '11001', '10101', '10101', '10011', '10001', '10001'],
+    };
+    function pixelText(str, x, y, px, col, ox = 0, oy = 0) {
+      let cx = x + ox;
+      const cy = y + oy;
+      bg.fillStyle = col;
+      for (const ch of str) {
+        if (ch === ' ') { cx += 4 * px; continue; }
+        const rows = FONT[ch];
+        if (!rows) { cx += 4 * px; continue; }
+        for (let r = 0; r < 7; r++) {
+          for (let c = 0; c < 5; c++) {
+            if (rows[r][c] === '1') bg.fillRect(cx + c * px, cy + r * px, px, px);
+          }
+        }
+        cx += 6 * px;
+      }
+    }
+    function pixelStar(xc, yc, col) {
+      const pat = ['...X...', '...X...', '..XXX..', 'XXXXXXX', '..XXX..', '...X...', '...X...'];
+      const px = 2, x0 = xc - 7, y0 = yc - 7;
+      for (let r = 0; r < 7; r++) {
+        for (let c = 0; c < 7; c++) {
+          if (pat[r][c] === 'X') R(x0 + c * px, y0 + r * px, px, px, col);
+        }
+      }
+      R(x0 + 6, y0 + 6, 2, 2, '#fff3c2');
+    }
+    const CAP = 'MERRY CHRISTMAS';
+    const CAP_X = 193, CAP_Y = 668, CAP_PX = 2;
+    pixelText(CAP, CAP_X, CAP_Y, CAP_PX, '#f7fbff', 2, 2);
+    pixelText(CAP, CAP_X, CAP_Y, CAP_PX, '#1d427e', 0, 0);
+    pixelStar(172, 675, '#ffc247');
+    pixelStar(388, 675, '#ffc247');
+  }
+  buildBackground();
+
+  /* ============================================================
+   *  蓝色像素雪花（树顶）
+   *  在 6 折对称的极坐标里用线段 SDF 生成雪花，再按 12 个旋转相位
+   *  预栅格化成 1-bit 风格像素帧（5° 一格，像定格动画一样转动）
+   * ============================================================ */
+  const SNOWFLAKE_CY = 62;
+
+  const SNOWFLAKE = (function buildSnowflake() {
+    const CELL = 2, HALF = 58, N = HALF * 2, FRAMES = 12;
+    const STEP_ANG = (Math.PI / 3) / FRAMES;
+    const ARM = 18.2;
+
+    function segDist(px, py, ax, ay, bx, by) {
+      const vx = bx - ax, vy = by - ay, wx = px - ax, wy = py - ay;
+      const t = clamp((wx * vx + wy * vy) / (vx * vx + vy * vy), 0, 1);
+      const dx = px - (ax + vx * t), dy = py - (ay + vy * t);
+      return Math.hypot(dx, dy);
+    }
+    function sdf(u, v) {
+      let d = segDist(u, v, 0, 0, ARM, 0) - 0.68;           // 主枝
+      d = Math.min(d, segDist(u, v, 6.3, 1.0, 9.0, 5.5) - 0.52);    // 第一对侧枝
+      d = Math.min(d, segDist(u, v, 11.7, 0.8, 13.6, 3.9) - 0.47);  // 第二对侧枝
+      return d;
+    }
+    function evalPoint(rx, ry) {
+      let best = 1e9, bu = 0;
+      for (let k = 0; k < 6; k++) {
+        const a = k * Math.PI / 3;
+        const ex = Math.sin(a), ey = -Math.cos(a);
+        const u = rx * ex + ry * ey;
+        if (u < -2.5) continue;
+        const v = Math.abs(-rx * ey + ry * ex);
+        const d = sdf(u, v);
+        if (d < best) { best = d; bu = u; }
+      }
+      return [best, bu];
+    }
+
+    const frames = [];
+    const cells = N / CELL;     // 54
+    const cellPx = CELL * PX;   // 每个雪花像素格 4 个内部像素
+    for (let f = 0; f < FRAMES; f++) {
+      const ang = f * STEP_ANG;
+      const ca = Math.cos(ang), sa = Math.sin(ang);
+      const cv = document.createElement('canvas');
+      cv.width = N * PX; cv.height = N * PX;
+      const g = cv.getContext('2d');
+      g.imageSmoothingEnabled = false;
+      for (let j = 0; j < cells; j++) {
+        for (let i = 0; i < cells; i++) {
+          let cover = 0, sumU = 0, sumR = 0;
+          for (let sy = 0; sy < 5; sy++) {
+            for (let sx = 0; sx < 5; sx++) {
+              const X = (i - cells / 2 + (sx + 0.5) / 5) * CELL;
+              const Y = (j - cells / 2 + (sy + 0.5) / 5) * CELL;
+              const rx = (X * ca + Y * sa) / CELL;
+              const ry = (-X * sa + Y * ca) / CELL;
+              const res = evalPoint(rx, ry);
+              if (res[0] < 0) { cover++; sumU += res[1]; sumR += Math.hypot(rx, ry); }
+            }
+          }
+          if (cover >= 13) {
+            const uA = sumU / cover, rA = sumR / cover;
+            let col;
+            if (rA < 2.6) col = '#f3fdff';
+            else if (uA > 15.6) col = '#e4f9ff';
+            else if (rA < 5.9) col = '#c4f2ff';
+            else if (rA < 9.6) col = '#8ae2ff';
+            else if (rA < 12.9) col = '#52c4ff';
+            else if (rA < 15.5) col = '#31a4fc';
+            else col = '#2689f0';
+            g.fillStyle = col;
+            g.fillRect(i * cellPx, j * cellPx, cellPx, cellPx);
+          }
+        }
+      }
+      frames.push(cv);
+    }
+    return { frames, size: N, stepTime: 0.15 };
+  })();
+
+  /* 雪花背后的像素光晕（有序抖动 + 脉冲） */
+  const HALO = (function buildHalo() {
+    const S = 128;
+    const cv = document.createElement('canvas');
+    cv.width = S * PX; cv.height = S * PX;
+    const g = cv.getContext('2d');
+    const c = S / 2, B = 4;
+    const bayer = [[0, 8, 2, 10], [12, 4, 14, 6], [3, 11, 1, 9], [15, 7, 13, 5]];
+    for (let j = -16; j < 16; j++) {
+      for (let i = -16; i < 16; i++) {
+        const dx = (i + 0.5) * B, dy = (j + 0.5) * B;
+        const r = Math.hypot(dx, dy);
+        if (r > 56 || r < 26) continue;
+        const t = (r - 26) / 30;
+        const th = (bayer[(j + 16) % 4][(i + 16) % 4] + 0.5) / 16;
+        const density = Math.pow(1 - t, 1.35);
+        if (th > density) continue;
+        const alpha = 0.30 * (1 - t) + 0.06;
+        g.fillStyle = `rgba(64,156,255,${alpha.toFixed(3)})`;
+        g.fillRect(Math.round((c + dx - B / 2) * PX), Math.round((c + dy - B / 2) * PX), B * PX, B * PX);
+      }
+    }
+    return { canvas: cv, size: S };
+  })();
+
+  const FLAKE_SPARKS = [
+    [-46, -20, 2.1, 0.3], [43, -27, 1.7, 1.9], [51, 13, 2.5, 3.4],
+    [-37, 31, 1.9, 4.4], [21, 42, 2.3, 5.3], [-13, -47, 1.6, 2.6], [-57, 7, 2.7, 0.9],
+  ];
+
+  /* ============================================================
+   *  闪烁的星星、飘落的雪
+   * ============================================================ */
+  const STARS = [];
+  (function buildStars() {
+    const rng = mulberry32(SEED ^ 0x2c1b3a);
+    const cols = ['#dcecff', '#fff4cd', '#a8d8ff', '#ffffff'];
+    let guard = 0;
+    while (STARS.length < 66 && guard++ < 600) {
+      const x = 3 + Math.floor(rng() * (W - 6));
+      const y = 3 + Math.floor(rng() * 520);
+      if (Math.hypot(x - CX, y - SNOWFLAKE_CY) < 68) continue;
+      const big = rng() < 0.16;
+      STARS.push({
+        x, y, big,
+        size: big ? 0 : (rng() < 0.45 ? 2 : 1),
+        col: cols[Math.floor(rng() * cols.length)],
+        sp: 0.8 + rng() * 2.2, ph: rng() * TAU,
+      });
+    }
+  })();
+
+  function makeSnow(count, front, seedXor) {
+    const rng = mulberry32(SEED ^ seedXor);
+    const arr = [];
+    const cols = front ? ['#f4faff', '#d6ebff', '#b9dcff'] : ['#e2efff', '#bfdcff', '#93c4f5'];
+    for (let i = 0; i < count; i++) {
+      const d = rng();
+      const size = front ? (rng() < 0.28 ? 4 : 3) : (rng() < 0.22 ? 1 : (rng() < 0.78 ? 2 : 3));
+      arr.push({
+        x0: rng() * W, y0: rng() * (H + 30),
+        speed: front ? 30 + rng() * 34 : 11 + d * 24 + (size - 1) * 3,
+        amp: front ? 6 + rng() * 10 : 3 + d * 9,
+        freq: 0.5 + rng() * 1.1, ph: rng() * TAU,
+        drift: front ? (rng() - 0.5) * 8 : 0,
+        size, col: cols[Math.floor(rng() * cols.length)],
+        plus: rng() < (front ? 0.3 : 0.07),
+        alpha: front ? 0.95 : 0.55 + rng() * 0.4,
+      });
+    }
+    return arr;
+  }
+  const SNOW_BACK = makeSnow(88, false, 0x5f0a11);
+  const SNOW_FRONT = makeSnow(13, true, 0x5f0a22);
+
+  function drawStars(t) {
+    for (const s of STARS) {
+      const v = 0.5 + 0.5 * Math.sin(t * s.sp + s.ph);
+      const lvl = v > 0.72 ? 2 : v > 0.38 ? 1 : 0;
+      ctx.globalAlpha = [0.28, 0.62, 1][lvl];
+      ctx.fillStyle = s.col;
+      if (s.big) {
+        const a = lvl === 2 ? 4 : lvl === 1 ? 3 : 2;
+        ctx.fillRect(s.x - 1, s.y - a, 2, a * 2 + 2);
+        ctx.fillRect(s.x - a, s.y - 1, a * 2 + 2, 2);
+        if (lvl === 2) {
+          ctx.fillRect(s.x - 3, s.y - 3, 2, 2); ctx.fillRect(s.x + 2, s.y - 3, 2, 2);
+          ctx.fillRect(s.x - 3, s.y + 2, 2, 2); ctx.fillRect(s.x + 2, s.y + 2, 2, 2);
+        }
+      } else {
+        ctx.fillRect(s.x, s.y, s.size, s.size);
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawShootingStar(t) {
+    const PERIOD = 10.5, DUR = 1.0;
+    const cyc = Math.floor(t / PERIOD);
+    const local = t - cyc * PERIOD;
+    if (local > DUR) return;
+    const h = n => hash01(cyc * 13.37 + n * 7.77 + 3.1);
+    const dir = h(1) > 0.5 ? 1 : -1;
+    const sx = dir > 0 ? 58 + h(2) * 250 : 300 + h(2) * 200;
+    const sy = 32 + h(3) * 120;
+    const p = local / DUR;
+    const ease = 1 - (1 - p) * (1 - p);
+    const hx = sx + dir * 190 * ease, hy = sy + 108 * ease;
+    const fade = p < 0.8 ? 1 : (1 - p) / 0.2;
+    const N = 9;
+    for (let i = 0; i < N; i++) {
+      const u = i / (N - 1);
+      const x = Math.round(hx - dir * i * 5.2);
+      const y = Math.round(hy - i * 2.95);
+      const sz = i === 0 ? 3 : i < 4 ? 2 : 1;
+      ctx.globalAlpha = (1 - u) * fade * 0.9;
+      ctx.fillStyle = i < 2 ? '#ffffff' : i < 5 ? '#cfe9ff' : '#7fb6ef';
+      ctx.fillRect(x, y, sz, sz);
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawSnow(arr, t) {
+    const range = H + 36;
+    for (const p of arr) {
+      let y = (p.y0 + p.speed * t) % range;
+      if (y < 0) y += range;
+      y -= 18;
+      let x = p.x0 + p.amp * Math.sin(p.freq * t + p.ph) + p.drift * Math.sin(t * 0.21 + p.ph * 1.7);
+      x = ((x % W) + W) % W;
+      const ix = Math.round(x), iy = Math.round(y);
+      const s = p.size;
+      ctx.globalAlpha = p.alpha;
+      ctx.fillStyle = p.col;
+      if (p.plus) {
+        ctx.fillRect(ix - s, iy - 1, s * 2 + 2, 2);
+        ctx.fillRect(ix - 1, iy - s, 2, s * 2 + 2);
+      } else {
+        ctx.fillRect(ix, iy, s, s);
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  /* ============================================================
+   *  雪花绘制
+   * ============================================================ */
+  function drawSnowflake(t) {
+    // 光晕脉动
+    ctx.globalAlpha = 0.78 + 0.22 * Math.sin(t * 2.3 + 0.4);
+    ctx.drawImage(HALO.canvas, CX - HALO.size / 2, SNOWFLAKE_CY - HALO.size / 2, HALO.size, HALO.size);
+    ctx.globalAlpha = 1;
+
+    // 雪花本体：每 0.15s 跳到下一个 5° 旋转相位
+    const fi = Math.floor(t / SNOWFLAKE.stepTime + 0.0001) % SNOWFLAKE.frames.length;
+    const fs = SNOWFLAKE.size;
+    ctx.drawImage(SNOWFLAKE.frames[fi], CX - fs / 2, SNOWFLAKE_CY - fs / 2, fs, fs);
+
+    // 雪花四周的像素星芒
+    for (const sp of FLAKE_SPARKS) {
+      const v = Math.sin(t * TAU / sp[2] + sp[3]);
+      if (v <= 0.28) continue;
+      const k = (v - 0.28) / 0.72;
+      const arm = k > 0.78 ? 3 : k > 0.45 ? 2 : 1;
+      const x = CX + sp[0], y = SNOWFLAKE_CY + sp[1];
+      ctx.globalAlpha = k > 0.78 ? 1 : k > 0.45 ? 0.78 : 0.5;
+      ctx.fillStyle = '#e6f8ff';
+      ctx.fillRect(x - 1, y - arm - 1, 2, arm * 2 + 2);
+      ctx.fillRect(x - arm - 1, y - 1, arm * 2 + 2, 2);
+      if (k > 0.78) {
+        ctx.fillStyle = '#9fe4ff';
+        ctx.fillRect(x - 1, y - arm - 1, 2, 2);
+        ctx.fillRect(x - arm - 1, y - 1, 2, 2);
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  /* ============================================================
+   *  文字圣诞树绘制
+   * ============================================================ */
+  function drawTree(t) {
+    const items = [];
+    for (let i = 0; i < labels.length; i++) {
+      const l = labels[i];
+      const th = l.theta0 + l.omega * t
+        + l.a1 * Math.sin(l.f1 * t + l.p1)
+        + l.a2 * Math.sin(l.f2 * t + l.p2);
+      const r = l.r * (1 + 0.03 * Math.sin(l.rf * t + l.rp));
+      const z = r * Math.cos(th);
+      const scale = FOCAL / (FOCAL - z);
+      const f = clamp(0.5 + 0.5 * Math.cos(th), 0, 1);
+      const size = clamp(Math.round(l.baseSize * scale), SIZE_MIN, SIZE_MAX);
+      const shade = Math.round(f * (SHADE_N - 1));
+      const sx = CX + r * Math.sin(th) * scale;
+      const sy = l.y + (l.y - CAM_Y) * (scale - 1) * VPERSP + l.bobA * Math.sin(l.bobF * t + l.bobP);
+      items.push({ x: Math.round(sx), y: Math.round(sy), z, size, shade, ci: l.ci });
+    }
+    // 远的先画、近的后画
+    items.sort((a, b) => a.z - b.z);
+    for (const it of items) {
+      const sp = sprites[it.size];
+      const ox = Math.floor(sp.w / 2), oy = Math.floor(sp.h / 2);
+      ctx.drawImage(sp.shadow, it.x - ox + 1, it.y - oy + 1);
+      ctx.drawImage(sp.tinted[it.ci][it.shade], it.x - ox, it.y - oy);
+    }
+  }
+
+  /* ============================================================
+   *  逐帧绘制
+   * ============================================================ */
+  function draw(t) {
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalAlpha = 1;
+    ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(bgCanvas, 0, 0);
+
+    ctx.setTransform(PX, 0, 0, PX, 0, 0);
+    ctx.imageSmoothingEnabled = false;
+
+    drawStars(t);
+    drawShootingStar(t);
+    drawSnow(SNOW_BACK, t);
+    drawSnowflake(t);
+    drawTree(t);
+    drawSnow(SNOW_FRONT, t);
+  }
+
+  /* ============================================================
+   *  自适应尺寸：让每个逻辑像素落在整数个设备像素上，保持锐利
+   * ============================================================ */
+  function resize() {
+    const dpr = window.devicePixelRatio || 1;
+    const availW = Math.max(160, window.innerWidth - 28);
+    const availH = Math.max(160, window.innerHeight - 28);
+    const fit = Math.min(availW / W, availH / H);   // CSS 像素 / 逻辑像素
+    const m = Math.floor(fit * dpr);                // 整数倍设备像素
+    const devScale = fit * dpr;
+    const nearInt = Math.round(devScale) >= 2 && Math.abs(devScale - Math.round(devScale)) <= 0.04;
+    let scale;
+    if (m >= 2) {
+      scale = m / dpr;                 // 首选：整数个设备像素对应 1 个逻辑像素
+    } else if (nearInt && fit * W >= 300) {
+      scale = fit;                     // 接近 2 倍设备像素（如 150% / 200% 缩放）：撑满可用高度
+    } else if (W * m / dpr >= 360 && (H * m / dpr) >= availH * 0.55) {
+      scale = m / dpr;
+    } else {
+      scale = fit;                     // 小屏：按宽度或高度贴合
+    }
+    const cssW = Math.floor(W * scale);
+    const cssH = Math.floor(H * scale);
+    canvas.style.width = cssW + 'px';
+    canvas.style.height = cssH + 'px';
+    document.body.classList.toggle('tip-off', (window.innerHeight - cssH) < 48);
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  /* ============================================================
+   *  动画循环 / 暂停 / 调试参数 ?t=秒
+   * ============================================================ */
+  let simT = 0, lastNow = performance.now(), paused = false;
+  const tip = document.getElementById('tip');
+
+  function togglePause() {
+    paused = !paused;
+    if (tip) tip.textContent = paused ? '已暂停 · 点击画面继续' : '点击画面 暂停 / 继续';
+  }
+  canvas.addEventListener('pointerdown', togglePause);
+  window.addEventListener('keydown', e => {
+    if (e.code === 'Space') { e.preventDefault(); togglePause(); }
+  });
+
+  function tick(now) {
+    const dt = Math.min(0.06, Math.max(0, (now - lastNow) / 1000));
+    lastNow = now;
+    if (!paused) simT += dt;
+    draw(simT);
+    requestAnimationFrame(tick);
+  }
+
+  if (FIXED_T !== null) {
+    // 调试/截图参数：?t=秒 可冻结在某一时刻
+    simT = FIXED_T;
+    paused = true;
+    if (tip) tip.textContent = '已暂停 · 点击画面继续';
+  }
+  requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>
